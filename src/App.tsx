@@ -308,7 +308,6 @@ function getMediaCaptureStream(
 ): MediaStream | null {
   const mediaWithCapture = media as HTMLMediaElement & {
     captureStream?: () => MediaStream;
-    mozCaptureStream?: () => MediaStream;
   };
 
   try {
@@ -316,14 +315,33 @@ function getMediaCaptureStream(
       return mediaWithCapture.captureStream();
     }
 
-    if (typeof mediaWithCapture.mozCaptureStream === 'function') {
-      return mediaWithCapture.mozCaptureStream();
-    }
+    // mozCaptureStream (Firefox) redirige l'audio de l'element vers le flux
+    // capture : l'element ne sort alors plus de son. On ne l'utilise pas.
   } catch {
     return null;
   }
 
   return null;
+}
+
+// Indique si la Web Audio API peut lire les echantillons de l'element.
+// Un flux cross-origin charge sans CORS est "opaque" : le brancher sur un
+// MediaElementSource produit du silence et coupe le son de l'element.
+function isMediaElementCorsReadable(media: HTMLMediaElement) {
+  if (media.crossOrigin) {
+    return true;
+  }
+
+  const source = media.currentSrc || media.src;
+  if (!source || /^(blob|data):/i.test(source)) {
+    return true;
+  }
+
+  try {
+    return new URL(source, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 function VuMeter({
@@ -1845,6 +1863,7 @@ function App() {
   const vuMeterChannelSplitterRef = useRef<ChannelSplitterNode | null>(null);
   const vuMeterOutputGainRef = useRef<GainNode | null>(null);
   const vuMeterSourceRef = useRef<AudioNode | null>(null);
+  const vuMeterRoutedToDestinationRef = useRef(false);
   const vuMeterConnectedAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterFrameRef = useRef<number | null>(null);
   const vuMeterSmoothedLevelsRef = useRef<number[]>([]);
@@ -3156,12 +3175,39 @@ function App() {
         window.cancelAnimationFrame(vuMeterFrameRef.current);
         vuMeterFrameRef.current = null;
       }
-      vuMeterSourceRef.current?.disconnect();
+      const keepMediaElementOutput =
+        vuMeterRoutedToDestinationRef.current
+        && vuMeterSourceRef.current instanceof MediaElementAudioSourceNode
+        && Boolean(vuMeterOutputGainRef.current);
+      if (keepMediaElementOutput) {
+        // Un MediaElementSource capte definitivement la sortie de l'element :
+        // on garde source -> gain -> destination pour ne pas couper le son.
+        const source = vuMeterSourceRef.current;
+        for (const node of [vuMeterChannelSplitterRef.current, vuMeterMonoAnalyserRef.current]) {
+          if (source && node) {
+            try {
+              source.disconnect(node);
+            } catch {
+              // Deja deconnecte.
+            }
+          }
+        }
+      } else {
+        vuMeterSourceRef.current?.disconnect();
+        vuMeterOutputGainRef.current?.disconnect();
+        vuMeterRoutedToDestinationRef.current = false;
+      }
       vuMeterChannelSplitterRef.current?.disconnect();
-      vuMeterOutputGainRef.current?.disconnect();
       vuMeterMonoAnalyserRef.current?.disconnect();
       vuMeterLeftAnalyserRef.current?.disconnect();
       vuMeterRightAnalyserRef.current?.disconnect();
+      vuMeterChannelSplitterRef.current = null;
+      vuMeterMonoAnalyserRef.current = null;
+      vuMeterLeftAnalyserRef.current = null;
+      vuMeterRightAnalyserRef.current = null;
+      if (!keepMediaElementOutput) {
+        vuMeterOutputGainRef.current = null;
+      }
       vuMeterSmoothedLevelsRef.current = [];
       vuMeterLastPaintTimeRef.current = 0;
       vuMeterSilentSinceRef.current = 0;
@@ -3215,6 +3261,7 @@ function App() {
           vuMeterLeftAnalyserRef.current = null;
           vuMeterRightAnalyserRef.current = null;
           vuMeterOutputGainRef.current = null;
+          vuMeterRoutedToDestinationRef.current = false;
 
           if (vuMeterConnectedAudioRef.current !== activeAudio) {
             vuMeterSourceRef.current = null;
@@ -3256,6 +3303,25 @@ function App() {
               !isTauriApp
               || liveAudioSource === 'radio'
             );
+          const reusesExistingSource =
+            !useCapturedMediaStream
+            && Boolean(vuMeterSourceRef.current)
+            && vuMeterConnectedAudioRef.current === activeAudio;
+          const isAudibleElement = activeAudio !== vuMeterMonitorAudioRef.current;
+          if (
+            isAudibleElement
+            && !useCapturedMediaStream
+            && !reusesExistingSource
+            && !isMediaElementCorsReadable(activeAudio)
+          ) {
+            // Flux sans CORS : un MediaElementSource couperait le son.
+            // On prefere un VU inactif a une lecture muette.
+            logDesktopMediaDebug('vu-meter:skip-opaque-source', {
+              snapshot: buildAudioDebugSnapshot(activeAudio),
+            });
+            return;
+          }
+
           logDesktopMediaDebug('vu-meter:build-graph', {
             strategy: useCapturedMediaStream
               ? 'captureStream'
@@ -3266,9 +3332,7 @@ function App() {
           });
 
           const source =
-            !useCapturedMediaStream
-            && vuMeterSourceRef.current
-            && vuMeterConnectedAudioRef.current === activeAudio
+            reusesExistingSource && vuMeterSourceRef.current
               ? vuMeterSourceRef.current
               : useCapturedMediaStream && captureStream
                 ? audioContext.createMediaStreamSource(captureStream)
@@ -3292,6 +3356,7 @@ function App() {
             source.connect(outputGain);
             outputGain.connect(audioContext.destination);
           }
+          vuMeterRoutedToDestinationRef.current = shouldRouteVuMeterToDestination;
           splitter.connect(leftAnalyser, 0);
           splitter.connect(rightAnalyser, 1);
 

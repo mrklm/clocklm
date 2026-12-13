@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.92] - 2026-12-13
+
+### Corrigé
+
+ - Le VU-metre ne coupe plus le son de la page web (flux sans CORS, Firefox, desactivation du VU)
+
 ## [1.0.91] - 2026-04-21
 
 ### Modifié
