@@ -76,6 +76,7 @@ type LautFmCurrentSong = {
 type NativeVuMeterPayload = {
   left: number;
   right: number;
+  bands?: number[];
   waveform?: number[];
   timestamp?: number;
 };
@@ -2139,21 +2140,30 @@ function App() {
     isTauriApp
     && typeof window !== 'undefined'
     && /\bWindows\b|\bWin32\b|\bWin64\b/i.test(window.navigator.userAgent);
-  const shouldEnableLinuxNativeVuMeter = false;
-  const shouldUseLinuxNativeVuMeter =
-    shouldEnableLinuxNativeVuMeter
-    && isLinuxDesktopTauri
-    && liveAudioSource === 'radio';
-  const nativeVuMeterIsFresh = Date.now() - nativeVuMeterLastUpdateRef.current < 2500;
-  const shouldPreferNativeVuMeter =
-    shouldUseLinuxNativeVuMeter
-    && nativeVuMeterIsFresh
-    && nativeVuMeterLevels.length > 0;
-  const shouldDisableWebAudioVuMeter =
-    shouldUseLinuxNativeVuMeter
-    && nativeVuMeterIsFresh
-    && nativeVuMeterLevels.length > 0;
-  const activeVuMeterLevels = shouldPreferNativeVuMeter ? nativeVuMeterLevels : vuMeterLevels;
+  // Sous Linux (WebKitGTK), brancher la Web Audio API sur le lecteur coupe
+  // le son ou reste muet selon les machines : le VU lit alors la sortie
+  // audio systeme via PipeWire (cote Rust), sans toucher au lecteur.
+  const shouldUseLinuxNativeVuMeter = isLinuxDesktopTauri;
+  const shouldPreferNativeVuMeter = shouldUseLinuxNativeVuMeter;
+  const shouldDisableWebAudioVuMeter = shouldUseLinuxNativeVuMeter;
+  const nativeVuMeterStyleLevels = (() => {
+    if (nativeVuMeterLevels.length < 2) {
+      return [];
+    }
+    const [left, right, ...bands] = nativeVuMeterLevels;
+    if (
+      vuMeterStyle === 'needle-duo'
+      || vuMeterStyle === 'led-stereo'
+      || vuMeterStyle === 'led-horizontal-stereo'
+    ) {
+      return [left, right];
+    }
+    if (vuMeterStyle === 'led-mono' || vuMeterStyle === 'led-horizontal-mono') {
+      return [clamp01(Math.sqrt(((left ** 2) + (right ** 2)) / 2))];
+    }
+    return bands;
+  })();
+  const activeVuMeterLevels = shouldPreferNativeVuMeter ? nativeVuMeterStyleLevels : vuMeterLevels;
   const activeVuMeterWaveform = shouldPreferNativeVuMeter
     ? nativeVuMeterWaveform
     : vuMeterWaveform;
@@ -2485,7 +2495,7 @@ function App() {
       const audioElement = isLinuxDesktopTauri ? null : liveAudioElementRef.current;
       const audio = await playAudioFromCandidates(candidateUrls, {
         preload: 'none',
-        preferCrossOrigin: true,
+        preferCrossOrigin: !isLinuxDesktopTauri,
         audioElement,
       });
       liveRadioAudioRef.current = audio;
@@ -2577,9 +2587,14 @@ function App() {
       audio.onended = null;
       audio.onerror = null;
       audio.preload = 'auto';
-      // CORS requis pour que le VU-metre puisse lire le signal
-      // (blob: et protocole asset Tauri le supportent).
-      audio.crossOrigin = 'anonymous';
+      // CORS requis pour que le VU-metre Web Audio puisse lire le signal
+      // (blob: et protocole asset Tauri le supportent). Inutile sous Linux
+      // ou le VU est natif.
+      if (isLinuxDesktopTauri) {
+        audio.removeAttribute('crossorigin');
+      } else {
+        audio.crossOrigin = 'anonymous';
+      }
 
       const sourceChanged = audio.src !== playbackUrl;
       if (sourceChanged) {
@@ -3032,11 +3047,17 @@ function App() {
         && liveRadioPlaybackState === 'playing';
 
       if (shouldRunNativeSystemVuMeter) {
-        await coreApi.invoke('start_system_vu_meter').catch(() => undefined);
+        await coreApi.invoke('start_system_vu_meter').catch((error: unknown) => {
+          logDesktopMediaDebug('vu-meter:native-start-failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         return;
       }
 
       await coreApi.invoke('stop_system_vu_meter').catch(() => undefined);
+      setNativeVuMeterLevels([]);
+      setNativeVuMeterWaveform([]);
     }).catch(() => undefined);
 
     return () => {
@@ -3077,8 +3098,11 @@ function App() {
         const payload = event.payload;
         const left = clamp01(payload.left ?? 0);
         const right = clamp01(payload.right ?? left);
+        const bands = Array.isArray(payload.bands) ? payload.bands.map(clamp01) : [];
         nativeVuMeterLastUpdateRef.current = payload.timestamp ?? Date.now();
-        setNativeVuMeterLevels([left, right]);
+        setNativeVuMeterLevels((previousLevels) =>
+          smoothVuLevels([left, right, ...bands], previousLevels),
+        );
         setNativeVuMeterWaveform(Array.isArray(payload.waveform) ? payload.waveform : []);
       });
     }).catch(() => undefined);

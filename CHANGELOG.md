@@ -5,6 +5,13 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.94] - 2026-12-14
+
+### Corrigé
+
+ - Linux : le VU-metre lit la sortie audio systeme via PipeWire (radio et audio local) et ne touche plus au lecteur, le son n est plus coupe
+ - VU natif Linux : ajout des bandes de frequence et de la forme d onde pour tous les styles
+
 ## [1.0.93] - 2026-12-13
 
 ### Corrigé

@@ -37,6 +37,8 @@ struct SystemVuMeterCapture {
 struct NativeVuMeterPayload {
   left: f32,
   right: f32,
+  bands: Vec<f32>,
+  waveform: Vec<f32>,
   timestamp: u64,
 }
 
@@ -179,12 +181,20 @@ fn emit_system_vu_status(
 }
 
 #[cfg(target_os = "linux")]
-fn emit_system_vu_levels(app: &AppHandle, left: f32, right: f32) -> tauri::Result<()> {
+fn emit_system_vu_levels(
+  app: &AppHandle,
+  left: f32,
+  right: f32,
+  bands: Vec<f32>,
+  waveform: Vec<f32>,
+) -> tauri::Result<()> {
   app.emit(
     VU_METER_SYSTEM_EVENT,
     NativeVuMeterPayload {
       left,
       right,
+      bands,
+      waveform,
       timestamp: now_millis(),
     },
   )
@@ -268,10 +278,76 @@ fn compute_stereo_rms(frame_bytes: &[u8]) -> Option<(f32, f32)> {
     return None;
   }
 
-  let left_rms = (left_sum / frame_count as f64).sqrt() as f32;
-  let right_rms = (right_sum / frame_count as f64).sqrt() as f32;
+  let left_rms = ((left_sum / frame_count as f64).sqrt() * std::f64::consts::SQRT_2) as f32;
+  let right_rms = ((right_sum / frame_count as f64).sqrt() * std::f64::consts::SQRT_2) as f32;
 
   Some((left_rms.clamp(0.0, 1.0), right_rms.clamp(0.0, 1.0)))
+}
+
+#[cfg(target_os = "linux")]
+const VU_SAMPLE_RATE: f64 = 48_000.0;
+#[cfg(target_os = "linux")]
+const VU_BAND_COUNT: usize = 20;
+#[cfg(target_os = "linux")]
+const VU_WAVEFORM_POINTS: usize = 52;
+
+#[cfg(target_os = "linux")]
+fn decode_mono_samples(frame_bytes: &[u8]) -> Vec<f32> {
+  frame_bytes
+    .chunks_exact(4)
+    .map(|chunk| {
+      let left = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / i16::MAX as f32;
+      let right = i16::from_le_bytes([chunk[2], chunk[3]]) as f32 / i16::MAX as f32;
+      (left + right) * 0.5
+    })
+    .collect()
+}
+
+// 20 bandes logarithmiques (60 Hz - 16 kHz) par Goertzel, normalisees
+// comme un AnalyserNode (-100 dB -> 0, -30 dB -> 1).
+#[cfg(target_os = "linux")]
+fn compute_bands(samples: &[f32]) -> Vec<f32> {
+  if samples.is_empty() {
+    return vec![0.0; VU_BAND_COUNT];
+  }
+
+  let n = samples.len() as f64;
+  let (min_hz, max_hz) = (60.0_f64, 16_000.0_f64);
+
+  (0..VU_BAND_COUNT)
+    .map(|band| {
+      let ratio = band as f64 / (VU_BAND_COUNT - 1) as f64;
+      let frequency = min_hz * (max_hz / min_hz).powf(ratio);
+      let coefficient = 2.0 * (2.0 * std::f64::consts::PI * frequency / VU_SAMPLE_RATE).cos();
+      let (mut s_prev, mut s_prev2) = (0.0_f64, 0.0_f64);
+      for (index, sample) in samples.iter().enumerate() {
+        // Fenetre de Hann pour limiter les fuites spectrales.
+        let window = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * index as f64 / n).cos();
+        let s = *sample as f64 * window + coefficient * s_prev - s_prev2;
+        s_prev2 = s_prev;
+        s_prev = s;
+      }
+      let power = s_prev2 * s_prev2 + s_prev * s_prev - coefficient * s_prev * s_prev2;
+      // Meme echelle qu un AnalyserNode : |X| / N.
+      let magnitude = power.max(0.0).sqrt() / n;
+      let decibels = 20.0 * magnitude.max(1e-9).log10();
+      (((decibels + 100.0) / 70.0).clamp(0.0, 1.0)) as f32
+    })
+    .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn compute_waveform(samples: &[f32]) -> Vec<f32> {
+  if samples.is_empty() {
+    return Vec::new();
+  }
+
+  (0..VU_WAVEFORM_POINTS)
+    .map(|point| {
+      let index = (point * samples.len()) / VU_WAVEFORM_POINTS;
+      ((samples[index.min(samples.len() - 1)] + 1.0) * 0.5).clamp(0.0, 1.0)
+    })
+    .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -292,13 +368,24 @@ fn spawn_linux_system_vu_meter(app: AppHandle) -> Result<SystemVuMeterCapture, S
     );
 
     let mut read_buffer = vec![0_u8; 8192];
+    let mut pending: Vec<u8> = Vec::with_capacity(8196);
 
     while !stop_ref.load(Ordering::SeqCst) {
       match stdout.read(&mut read_buffer) {
         Ok(0) => break,
         Ok(bytes_read) => {
-          if let Some((left, right)) = compute_stereo_rms(&read_buffer[..bytes_read]) {
-            let _ = emit_system_vu_levels(&app, left, right);
+          // Trames de 4 octets (s16 stereo) : on reporte le reliquat a la
+          // lecture suivante pour ne pas inverser gauche et droite.
+          pending.extend_from_slice(&read_buffer[..bytes_read]);
+          let usable = pending.len() - (pending.len() % 4);
+          let frame_bytes: Vec<u8> = pending.drain(..usable).collect();
+          let frame_bytes = frame_bytes.as_slice();
+          if let Some((left, right)) = compute_stereo_rms(frame_bytes) {
+            let mono = decode_mono_samples(frame_bytes);
+            let tail_start = mono.len().saturating_sub(1024);
+            let bands = compute_bands(&mono[tail_start..]);
+            let waveform = compute_waveform(&mono[mono.len().saturating_sub(256)..]);
+            let _ = emit_system_vu_levels(&app, left, right, bands, waveform);
           }
         }
         Err(_) => break,
