@@ -324,6 +324,26 @@ function getMediaCaptureStream(
   return null;
 }
 
+// Un element ne peut recevoir qu'un seul MediaElementSource, et celui-ci
+// capte definitivement sa sortie : on le garde en cache et on le laisse
+// toujours branche sur la sortie audio pour ne jamais couper le son.
+const mediaElementSourceCache = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
+
+function getOrCreateMediaElementSource(
+  audioContext: AudioContext,
+  media: HTMLMediaElement,
+) {
+  const cachedSource = mediaElementSourceCache.get(media);
+  if (cachedSource && cachedSource.context === audioContext) {
+    return cachedSource;
+  }
+
+  const source = audioContext.createMediaElementSource(media);
+  source.connect(audioContext.destination);
+  mediaElementSourceCache.set(media, source);
+  return source;
+}
+
 // Indique si la Web Audio API peut lire les echantillons de l'element.
 // Un flux cross-origin charge sans CORS est "opaque" : le brancher sur un
 // MediaElementSource produit du silence et coupe le son de l'element.
@@ -1853,7 +1873,6 @@ function App() {
   const triggeredAlarmKeysRef = useRef<Set<string>>(new Set());
   const liveAudioElementRef = useRef<HTMLAudioElement | null>(null);
   const liveRadioAudioRef = useRef<HTMLAudioElement | null>(null);
-  const vuMeterMonitorAudioRef = useRef<HTMLAudioElement | null>(null);
   const liveDirectoryInputRef = useRef<HTMLInputElement | null>(null);
   const liveDirectoryFilesRef = useRef<LiveDirectoryTrack[]>([]);
   const vuMeterAudioContextRef = useRef<AudioContext | null>(null);
@@ -1861,9 +1880,7 @@ function App() {
   const vuMeterLeftAnalyserRef = useRef<AnalyserNode | null>(null);
   const vuMeterRightAnalyserRef = useRef<AnalyserNode | null>(null);
   const vuMeterChannelSplitterRef = useRef<ChannelSplitterNode | null>(null);
-  const vuMeterOutputGainRef = useRef<GainNode | null>(null);
   const vuMeterSourceRef = useRef<AudioNode | null>(null);
-  const vuMeterRoutedToDestinationRef = useRef(false);
   const vuMeterConnectedAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterFrameRef = useRef<number | null>(null);
   const vuMeterSmoothedLevelsRef = useRef<number[]>([]);
@@ -1872,7 +1889,6 @@ function App() {
   const vuMeterGraphBuildVersionRef = useRef(0);
   const vuMeterReconnectInFlightRef = useRef(false);
   const [vuMeterReconnectToken, setVuMeterReconnectToken] = useState(0);
-  const [vuMeterMonitorToken, setVuMeterMonitorToken] = useState(0);
   const nativeVuMeterLastUpdateRef = useRef(0);
   const liveAudioStoppingRef = useRef(false);
   const liveDirectoryTrackIndexRef = useRef(0);
@@ -2204,7 +2220,6 @@ function App() {
 
   const stopLiveRadioPlayback = () => {
     const activeAudio = liveRadioAudioRef.current;
-    const monitorAudio = vuMeterMonitorAudioRef.current;
     logDesktopMediaDebug('stopLiveRadioPlayback:start', {
       source: liveAudioSource,
       playbackState: liveRadioPlaybackState,
@@ -2227,13 +2242,6 @@ function App() {
         liveRadioAudioRef.current = null;
       }
     }
-    if (monitorAudio) {
-      monitorAudio.pause();
-      monitorAudio.removeAttribute('src');
-      monitorAudio.load();
-      setVuMeterMonitorToken((value) => value + 1);
-    }
-
     setLiveRadioPlaybackState('idle');
     window.setTimeout(() => {
       liveAudioStoppingRef.current = false;
@@ -2477,7 +2485,7 @@ function App() {
       const audioElement = isLinuxDesktopTauri ? null : liveAudioElementRef.current;
       const audio = await playAudioFromCandidates(candidateUrls, {
         preload: 'none',
-        preferCrossOrigin: !isTauriApp,
+        preferCrossOrigin: true,
         audioElement,
       });
       liveRadioAudioRef.current = audio;
@@ -2569,11 +2577,9 @@ function App() {
       audio.onended = null;
       audio.onerror = null;
       audio.preload = 'auto';
-      if (!isTauriApp) {
-        audio.crossOrigin = 'anonymous';
-      } else {
-        audio.removeAttribute('crossorigin');
-      }
+      // CORS requis pour que le VU-metre puisse lire le signal
+      // (blob: et protocole asset Tauri le supportent).
+      audio.crossOrigin = 'anonymous';
 
       const sourceChanged = audio.src !== playbackUrl;
       if (sourceChanged) {
@@ -3085,85 +3091,38 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const primaryAudio = liveRadioAudioRef.current;
-    const monitorAudio = vuMeterMonitorAudioRef.current;
-    const shouldUseDesktopMonitor =
-      isTauriApp
-      && vuMeterEnabled
-      && liveRadioPlaybackState === 'playing'
-      && Boolean(primaryAudio);
-
-    if (!shouldUseDesktopMonitor) {
-      if (monitorAudio) {
-        monitorAudio.pause();
-        monitorAudio.removeAttribute('src');
-        monitorAudio.load();
-        setVuMeterMonitorToken((value) => value + 1);
-      }
-      return;
-    }
-
+    const activeAudio = liveRadioAudioRef.current;
     let cancelled = false;
-    const targetSrc = primaryAudio?.currentSrc || primaryAudio?.src || '';
+    let removeGestureRetry = () => {};
 
-    if (!monitorAudio) {
-      return;
-    }
-
-    monitorAudio.muted = true;
-    monitorAudio.volume = 0;
-    monitorAudio.preload = 'auto';
-    monitorAudio.loop = false;
-    if (primaryAudio?.crossOrigin) {
-      monitorAudio.crossOrigin = primaryAudio.crossOrigin;
-    } else {
-      monitorAudio.removeAttribute('crossorigin');
-    }
-
-    const syncMonitor = async () => {
-      if (!targetSrc) {
-        return;
-      }
-
-      const sourceChanged = monitorAudio.src !== targetSrc;
-      if (sourceChanged) {
-        monitorAudio.pause();
-        monitorAudio.src = targetSrc;
-        monitorAudio.load();
-      }
-
-      if (liveAudioSource === 'directory' && Number.isFinite(primaryAudio?.currentTime)) {
-        try {
-          monitorAudio.currentTime = primaryAudio?.currentTime ?? 0;
-        } catch {
-          // Some desktop runtimes reject seeks before metadata is fully ready.
+    // Debranche les analyseurs sans jamais couper la sortie audio d'un
+    // MediaElementSource (reste branche sur la destination).
+    const detachVuMeterGraph = () => {
+      const source = vuMeterSourceRef.current;
+      if (source instanceof MediaElementAudioSourceNode) {
+        for (const node of [vuMeterChannelSplitterRef.current, vuMeterMonoAnalyserRef.current]) {
+          if (node) {
+            try {
+              source.disconnect(node);
+            } catch {
+              // Deja deconnecte.
+            }
+          }
         }
+      } else {
+        source?.disconnect();
       }
-
-      await monitorAudio.play().catch(() => undefined);
-      if (!cancelled) {
-        setVuMeterMonitorToken((value) => value + 1);
-      }
+      vuMeterChannelSplitterRef.current?.disconnect();
+      vuMeterMonoAnalyserRef.current?.disconnect();
+      vuMeterLeftAnalyserRef.current?.disconnect();
+      vuMeterRightAnalyserRef.current?.disconnect();
+      vuMeterSourceRef.current = null;
+      vuMeterConnectedAudioRef.current = null;
+      vuMeterChannelSplitterRef.current = null;
+      vuMeterMonoAnalyserRef.current = null;
+      vuMeterLeftAnalyserRef.current = null;
+      vuMeterRightAnalyserRef.current = null;
     };
-
-    void syncMonitor();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    isTauriApp,
-    liveAudioSource,
-    liveRadioPlaybackState,
-    vuMeterEnabled,
-  ]);
-
-  useEffect(() => {
-    const activeAudio =
-      isTauriApp
-        ? vuMeterMonitorAudioRef.current ?? liveRadioAudioRef.current
-        : liveRadioAudioRef.current;
-    let cancelled = false;
 
       if (
         !vuMeterEnabled
@@ -3175,39 +3134,7 @@ function App() {
         window.cancelAnimationFrame(vuMeterFrameRef.current);
         vuMeterFrameRef.current = null;
       }
-      const keepMediaElementOutput =
-        vuMeterRoutedToDestinationRef.current
-        && vuMeterSourceRef.current instanceof MediaElementAudioSourceNode
-        && Boolean(vuMeterOutputGainRef.current);
-      if (keepMediaElementOutput) {
-        // Un MediaElementSource capte definitivement la sortie de l'element :
-        // on garde source -> gain -> destination pour ne pas couper le son.
-        const source = vuMeterSourceRef.current;
-        for (const node of [vuMeterChannelSplitterRef.current, vuMeterMonoAnalyserRef.current]) {
-          if (source && node) {
-            try {
-              source.disconnect(node);
-            } catch {
-              // Deja deconnecte.
-            }
-          }
-        }
-      } else {
-        vuMeterSourceRef.current?.disconnect();
-        vuMeterOutputGainRef.current?.disconnect();
-        vuMeterRoutedToDestinationRef.current = false;
-      }
-      vuMeterChannelSplitterRef.current?.disconnect();
-      vuMeterMonoAnalyserRef.current?.disconnect();
-      vuMeterLeftAnalyserRef.current?.disconnect();
-      vuMeterRightAnalyserRef.current?.disconnect();
-      vuMeterChannelSplitterRef.current = null;
-      vuMeterMonoAnalyserRef.current = null;
-      vuMeterLeftAnalyserRef.current = null;
-      vuMeterRightAnalyserRef.current = null;
-      if (!keepMediaElementOutput) {
-        vuMeterOutputGainRef.current = null;
-      }
+      detachVuMeterGraph();
       vuMeterSmoothedLevelsRef.current = [];
       vuMeterLastPaintTimeRef.current = 0;
       vuMeterSilentSinceRef.current = 0;
@@ -3241,8 +3168,7 @@ function App() {
           || !vuMeterMonoAnalyserRef.current
           || !vuMeterChannelSplitterRef.current
           || !vuMeterLeftAnalyserRef.current
-          || !vuMeterRightAnalyserRef.current
-          || !vuMeterOutputGainRef.current;
+          || !vuMeterRightAnalyserRef.current;
 
         if (shouldRebuildGraph) {
           if (vuMeterFrameRef.current !== null) {
@@ -3250,23 +3176,7 @@ function App() {
             vuMeterFrameRef.current = null;
           }
 
-          vuMeterSourceRef.current?.disconnect();
-          vuMeterChannelSplitterRef.current?.disconnect();
-          vuMeterOutputGainRef.current?.disconnect();
-          vuMeterMonoAnalyserRef.current?.disconnect();
-          vuMeterLeftAnalyserRef.current?.disconnect();
-          vuMeterRightAnalyserRef.current?.disconnect();
-          vuMeterMonoAnalyserRef.current = null;
-          vuMeterChannelSplitterRef.current = null;
-          vuMeterLeftAnalyserRef.current = null;
-          vuMeterRightAnalyserRef.current = null;
-          vuMeterOutputGainRef.current = null;
-          vuMeterRoutedToDestinationRef.current = false;
-
-          if (vuMeterConnectedAudioRef.current !== activeAudio) {
-            vuMeterSourceRef.current = null;
-            vuMeterConnectedAudioRef.current = null;
-          }
+          detachVuMeterGraph();
         }
 
         const audioContext = vuMeterAudioContextRef.current ?? new AudioContextCtor();
@@ -3289,74 +3199,65 @@ function App() {
         }
 
         if (shouldRebuildGraph) {
-          const captureStream = getMediaCaptureStream(activeAudio);
-          const shouldUseSafeMacGraph = isMacDesktopTauri;
-          const useCapturedMediaStream =
-            Boolean(captureStream)
-            && (
-              !isTauriApp
-              || liveAudioSource === 'directory'
+          const hasCachedElementSource = mediaElementSourceCache.has(activeAudio);
+          // captureStream (Chromium) laisse la sortie de l'element intacte ;
+          // sinon (WebKit, Firefox) on passe par un MediaElementSource route.
+          const captureStream = hasCachedElementSource
+            ? null
+            : getMediaCaptureStream(activeAudio);
+          const canUseElementSource =
+            hasCachedElementSource
+            || (
+              isMediaElementCorsReadable(activeAudio)
+              && audioContext.state === 'running'
             );
-          const shouldRouteVuMeterToDestination =
-            !useCapturedMediaStream
-            && (
-              !isTauriApp
-              || liveAudioSource === 'radio'
-            );
-          const reusesExistingSource =
-            !useCapturedMediaStream
-            && Boolean(vuMeterSourceRef.current)
-            && vuMeterConnectedAudioRef.current === activeAudio;
-          const isAudibleElement = activeAudio !== vuMeterMonitorAudioRef.current;
-          if (
-            isAudibleElement
-            && !useCapturedMediaStream
-            && !reusesExistingSource
-            && !isMediaElementCorsReadable(activeAudio)
-          ) {
-            // Flux sans CORS : un MediaElementSource couperait le son.
-            // On prefere un VU inactif a une lecture muette.
-            logDesktopMediaDebug('vu-meter:skip-opaque-source', {
+
+          if (!captureStream && !canUseElementSource) {
+            // Flux opaque (sans CORS) ou contexte audio bloque : un
+            // MediaElementSource couperait le son. VU inactif plutot que muet.
+            logDesktopMediaDebug('vu-meter:skip-unsafe-source', {
+              contextState: audioContext.state,
               snapshot: buildAudioDebugSnapshot(activeAudio),
             });
+            if (audioContext.state !== 'running') {
+              // Politique d'autoplay : on reessaie au prochain geste utilisateur.
+              const retryOnGesture = () => {
+                removeGestureRetry();
+                void audioContext.resume().catch(() => undefined).then(() => {
+                  setVuMeterReconnectToken((currentValue) => currentValue + 1);
+                });
+              };
+              removeGestureRetry = () => {
+                window.removeEventListener('pointerdown', retryOnGesture);
+                window.removeEventListener('keydown', retryOnGesture);
+              };
+              window.addEventListener('pointerdown', retryOnGesture);
+              window.addEventListener('keydown', retryOnGesture);
+            }
             return;
           }
 
           logDesktopMediaDebug('vu-meter:build-graph', {
-            strategy: useCapturedMediaStream
-              ? 'captureStream'
-                : shouldUseSafeMacGraph
-                ? 'mediaElementSource:safe-mac'
-                : 'mediaElementSource',
+            strategy: captureStream ? 'captureStream' : 'mediaElementSource',
             snapshot: buildAudioDebugSnapshot(activeAudio),
           });
 
-          const source =
-            reusesExistingSource && vuMeterSourceRef.current
-              ? vuMeterSourceRef.current
-              : useCapturedMediaStream && captureStream
-                ? audioContext.createMediaStreamSource(captureStream)
-                : audioContext.createMediaElementSource(activeAudio);
+          const source = captureStream
+            ? audioContext.createMediaStreamSource(captureStream)
+            : getOrCreateMediaElementSource(audioContext, activeAudio);
           const monoAnalyser = audioContext.createAnalyser();
           const splitter = audioContext.createChannelSplitter(2);
           const leftAnalyser = audioContext.createAnalyser();
           const rightAnalyser = audioContext.createAnalyser();
-          const outputGain = audioContext.createGain();
           monoAnalyser.fftSize = 256;
           monoAnalyser.smoothingTimeConstant = 0.82;
           leftAnalyser.fftSize = 256;
           rightAnalyser.fftSize = 256;
           leftAnalyser.smoothingTimeConstant = 0.82;
           rightAnalyser.smoothingTimeConstant = 0.82;
-          outputGain.gain.value = 1;
 
           source.connect(splitter);
           source.connect(monoAnalyser);
-          if (shouldRouteVuMeterToDestination) {
-            source.connect(outputGain);
-            outputGain.connect(audioContext.destination);
-          }
-          vuMeterRoutedToDestinationRef.current = shouldRouteVuMeterToDestination;
           splitter.connect(leftAnalyser, 0);
           splitter.connect(rightAnalyser, 1);
 
@@ -3365,7 +3266,6 @@ function App() {
           vuMeterChannelSplitterRef.current = splitter;
           vuMeterLeftAnalyserRef.current = leftAnalyser;
           vuMeterRightAnalyserRef.current = rightAnalyser;
-          vuMeterOutputGainRef.current = outputGain;
           vuMeterConnectedAudioRef.current = activeAudio;
           vuMeterGraphBuildVersionRef.current = vuMeterReconnectToken;
           vuMeterSmoothedLevelsRef.current = [];
@@ -3504,6 +3404,7 @@ function App() {
 
     return () => {
       cancelled = true;
+      removeGestureRetry();
       if (vuMeterFrameRef.current !== null) {
         window.cancelAnimationFrame(vuMeterFrameRef.current);
         vuMeterFrameRef.current = null;
@@ -3518,7 +3419,6 @@ function App() {
     liveRadioPlaybackState,
     shouldDisableWebAudioVuMeter,
     vuMeterEnabled,
-    vuMeterMonitorToken,
     vuMeterStyle,
     vuMeterReconnectToken,
   ]);
@@ -4368,14 +4268,6 @@ function App() {
         ref={liveAudioElementRef}
         className="sr-only"
         preload="none"
-        aria-hidden="true"
-      />
-      <audio
-        ref={vuMeterMonitorAudioRef}
-        className="sr-only"
-        preload="none"
-        muted
-        playsInline
         aria-hidden="true"
       />
     </AppShell>

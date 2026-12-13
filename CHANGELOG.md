@@ -5,6 +5,13 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.93] - 2026-12-13
+
+### Corrigé
+
+ - VU-metre unifie sur toutes les plateformes : il ecoute directement le lecteur (radio et audio local), sans lecteur moniteur muet
+ - Radio et fichiers locaux charges en CORS pour que le VU puisse lire le signal
+
 ## [1.0.92] - 2026-12-13
 
 ### Corrigé
