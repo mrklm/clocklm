@@ -232,8 +232,28 @@ fn resolve_pipewire_monitor_target() -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+// Les versions recentes de pw-record (1.6+) ecrivent un en-tete .snd
+// (gros-boutiste) sur stdout sauf avec --raw, option absente des anciennes.
+fn pw_record_supports_raw() -> bool {
+  Command::new("pw-record")
+    .arg("--help")
+    .output()
+    .map(|output| {
+      let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+      );
+      text.contains("--raw")
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
 fn build_pipewire_child(target: &str) -> Result<(Child, ChildStdout), String> {
-  let mut child = Command::new("pw-record")
+  let mut command = Command::new("pw-record");
+  command
     .arg("--target")
     .arg(target)
     .arg("--rate")
@@ -241,7 +261,11 @@ fn build_pipewire_child(target: &str) -> Result<(Child, ChildStdout), String> {
     .arg("--channels")
     .arg("2")
     .arg("--format")
-    .arg("s16")
+    .arg("s16");
+  if pw_record_supports_raw() {
+    command.arg("--raw");
+  }
+  let mut child = command
     .arg("-")
     .stdout(Stdio::piped())
     .stderr(Stdio::null())

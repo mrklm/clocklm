@@ -5,6 +5,14 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.99] - 2026-12-14
+
+### Corrigé
+
+ - Le contexte audio du VU-metre est ferme quand le VU est desactive : sous WebKitGTK il imposait des blocs PipeWire trop courts et coupait le son sur les machines peu puissantes
+ - AudioContext cree avec latencyHint playback
+ - VU natif Linux : pw-record en mode --raw quand il est disponible (PipeWire 1.6+ ecrivait un en-tete .snd)
+
 ## [1.0.98] - 2026-12-14
 
 ### Corrigé

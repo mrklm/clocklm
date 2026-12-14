@@ -3256,6 +3256,19 @@ function App() {
       }
       detachVuMeterGraph();
       stopMonitor();
+      // Ferme le contexte audio : sous WebKitGTK, il impose a PipeWire des
+      // blocs tres courts (~512) que certaines machines (Atom/Baytrail)
+      // ne tiennent pas, ce qui coupe tout le son tant qu'il reste ouvert.
+      // Le moniteur est recree avec le prochain contexte (un element ne peut
+      // etre rattache qu'a un seul MediaElementSource).
+      const contextToClose = vuMeterAudioContextRef.current;
+      if (contextToClose) {
+        vuMeterAudioContextRef.current = null;
+        vuMeterMonitorAudioRef.current = null;
+        vuMeterMonitorReconnectTokenRef.current = -1;
+        void contextToClose.close().catch(() => undefined);
+        logDesktopMediaDebug('vu-meter:context-closed');
+      }
       vuMeterSmoothedLevelsRef.current = [];
       vuMeterLastPaintTimeRef.current = 0;
       vuMeterSilentSinceRef.current = 0;
@@ -3337,7 +3350,11 @@ function App() {
           detachVuMeterGraph();
         }
 
-        const audioContext = vuMeterAudioContextRef.current ?? new AudioContextCtor();
+        // latencyHint 'playback' : tampons plus longs, moins de charge CPU
+        // (ignore par WebKitGTK, respecte par Chromium et Firefox).
+        const audioContext = vuMeterAudioContextRef.current ?? new AudioContextCtor({
+          latencyHint: 'playback',
+        });
         vuMeterAudioContextRef.current = audioContext;
         logDesktopMediaDebug('vu-meter:context-ready', {
           state: audioContext.state,
