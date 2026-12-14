@@ -3550,10 +3550,17 @@ function App() {
             && !primaryAudio.ended
             && primaryAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
           ) {
+            // Moniteur encore en chargement (flux lent, machine peu puissante) :
+            // on lui laisse le temps de demarrer avant de le relancer, sinon
+            // chaque relance interrompt le chargement et il ne joue jamais.
+            const monitorStillLoading =
+              activeAudio.paused
+              || activeAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+            const silenceBeforeReconnectMs = monitorStillLoading ? 15000 : 3000;
             if (vuMeterSilentSinceRef.current === 0) {
               vuMeterSilentSinceRef.current = frameTime;
             } else if (
-              frameTime - vuMeterSilentSinceRef.current > 3000
+              frameTime - vuMeterSilentSinceRef.current > silenceBeforeReconnectMs
               && !vuMeterReconnectInFlightRef.current
             ) {
               vuMeterReconnectInFlightRef.current = true;

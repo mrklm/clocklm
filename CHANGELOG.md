@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.100] - 2026-12-14
+
+### Corrigé
+
+ - VU-metre : le lecteur cache n est plus relance toutes les 3 s pendant son chargement (flux lents comme laut.fm sur machine peu puissante), il a jusqu a 15 s pour demarrer
+
 ## [1.0.99] - 2026-12-14
 
 ### Corrigé
