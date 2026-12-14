@@ -1092,13 +1092,43 @@ async function resolveStreamUrl(sourceUrl: string) {
   return streamLine.replace(/^File\d+=/i, '');
 }
 
+// Adresses directes des flux NTS : la redirection geo de ntslive.net
+// n'envoie pas d'en-tete CORS, ce qui empeche le VU-metre de lire le signal.
+// L'adresse geo reste en secours si ces identifiants changent.
+const NTS_DIRECT_STREAM_URLS: Record<string, string> = {
+  mixtape: 'https://streams.radiomast.io/dfc76352-cda6-4a95-85dd-6f6609f83ba2',
+  mixtape2: 'https://streams.radiomast.io/de114902-ee1b-441f-91bc-5468d1e77605',
+  mixtape3: 'https://streams.radiomast.io/e4c0a484-140a-4adf-ae72-301280d635ba',
+  mixtape4: 'https://streams.radiomast.io/052d2e3c-389c-44cf-a91a-8f5e1854f4c6',
+  mixtape23: 'https://streams.radiomast.io/86a296fc-a231-4328-bba0-754fa3eb28e7',
+  mixtape27: 'https://streams.radiomast.io/f89f5370-f9ea-4a8f-8bf1-22ae5fa0c776',
+};
+
+// Adresse compatible CORS a essayer en premier (necessaire au VU-metre web).
+function getCorsFriendlyStreamUrl(url: string) {
+  // laut.fm : stream.laut.fm/<id> redirige sans CORS, <id>.stream.laut.fm/<id> l'accepte.
+  const lautFmMatch = url.match(/^https:\/\/stream\.laut\.fm\/([a-z0-9_-]+)$/i);
+  if (lautFmMatch) {
+    const stationId = lautFmMatch[1].toLowerCase();
+    return `https://${stationId}.stream.laut.fm/${stationId}`;
+  }
+
+  const ntsMatch = url.match(/^https:\/\/stream-mixtape-geo\.ntslive\.net\/([a-z0-9]+)$/i);
+  if (ntsMatch) {
+    return NTS_DIRECT_STREAM_URLS[ntsMatch[1].toLowerCase()] ?? null;
+  }
+
+  return null;
+}
+
 function getStationStreamCandidates(station: LautFmStation) {
   const trimmedUrl = station.url.trim();
   if (!trimmedUrl) {
     return [];
   }
 
-  const candidates = [trimmedUrl];
+  const corsFriendlyUrl = getCorsFriendlyStreamUrl(trimmedUrl);
+  const candidates = corsFriendlyUrl ? [corsFriendlyUrl, trimmedUrl] : [trimmedUrl];
 
   if (station.provider === 'lautfm' && !/\.(m3u|pls)($|\?)/i.test(trimmedUrl)) {
     candidates.push(`${trimmedUrl}.m3u`, `${trimmedUrl}.pls`);
