@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "clocklm"
-version = "1.0.101"
+version = "1.0.102"
 dependencies = [
  "rfd",
  "serde",

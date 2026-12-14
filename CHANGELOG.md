@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.102] - 2026-12-14
+
+### Supprimé
+
+ - Mode debug web (?debug=vu) et panneau de logs a l ecran ; le drapeau memorise est efface
+
 ## [1.0.101] - 2026-12-14
 
 ### Corrigé

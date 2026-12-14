@@ -207,51 +207,13 @@ function buildAudioDebugSnapshot(audio: HTMLAudioElement | null | undefined) {
   };
 }
 
-// Logs de diagnostic : toujours actifs en desktop, actifs sur le web avec
-// ?debug=vu dans l'URL (memorise dans localStorage, ?debug=off pour couper).
-function isWebMediaDebugEnabled() {
-  if (typeof window === 'undefined') {
-    return false;
+// Ancien mode debug web (?debug=vu), retire : on efface son drapeau memorise.
+try {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem('clocklm-debug-vu');
   }
-
-  try {
-    const debugParam = new URLSearchParams(window.location.search).get('debug');
-    if (debugParam === 'vu') {
-      window.localStorage.setItem('clocklm-debug-vu', '1');
-    } else if (debugParam === 'off') {
-      window.localStorage.removeItem('clocklm-debug-vu');
-    }
-    return window.localStorage.getItem('clocklm-debug-vu') === '1';
-  } catch {
-    return false;
-  }
-}
-
-const webMediaDebugEnabled = isWebMediaDebugEnabled();
-
-// Panneau de logs a l'ecran, pour les navigateurs sans console (WebKitGTK embarque).
-function appendOnScreenDebugLine(line: string) {
-  if (!webMediaDebugEnabled || typeof document === 'undefined' || !document.body) {
-    return;
-  }
-
-  let panel = document.getElementById('clocklm-debug-panel');
-  if (!panel) {
-    panel = document.createElement('pre');
-    panel.id = 'clocklm-debug-panel';
-    panel.style.cssText = [
-      // En haut : le VU flottant s'affiche en bas de l'ecran.
-      'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:99999',
-      'max-height:28vh', 'overflow:auto', 'margin:0', 'padding:6px 8px',
-      'font:11px/1.35 monospace', 'white-space:pre-wrap', 'word-break:break-all',
-      'background:rgba(0,0,0,0.7)', 'color:#7CFC00', 'pointer-events:none',
-    ].join(';');
-    document.body.appendChild(panel);
-  }
-
-  const lines = (panel.textContent ? panel.textContent.split('\n') : []).concat(line);
-  panel.textContent = lines.slice(-30).join('\n');
-  panel.scrollTop = panel.scrollHeight;
+} catch {
+  // localStorage indisponible : rien a nettoyer.
 }
 
 // L'appli n'a pas de reglage de volume : un lecteur ne doit jamais rester
@@ -290,19 +252,8 @@ function ensureAudibleVolume(audio: HTMLMediaElement) {
 }
 
 function logDesktopMediaDebug(scope: string, details?: Record<string, unknown>) {
-  if (!isTauriRuntime() && !webMediaDebugEnabled) {
+  if (!isTauriRuntime()) {
     return;
-  }
-
-  if (webMediaDebugEnabled) {
-    let text = '';
-    try {
-      text = details ? ` ${JSON.stringify(details)}` : '';
-    } catch {
-      text = '';
-    }
-    const time = new Date().toLocaleTimeString('fr-FR');
-    appendOnScreenDebugLine(`${time} ${scope}${text}`.slice(0, 400));
   }
 
   if (details) {
