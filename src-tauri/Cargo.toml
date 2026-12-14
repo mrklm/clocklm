@@ -1,6 +1,6 @@
 [package]
 name = "clocklm"
-version = "1.0.102"
+version = "1.0.103"
 description = "Clocklm desktop application"
 authors = ["Clocklm"]
 edition = "2021"

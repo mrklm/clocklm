@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.103] - 2026-12-14
+
+### Corrigé
+
+ - L activation du VU-metre est memorisee et retrouvee au rechargement de la page
+
 ## [1.0.102] - 2026-12-14
 
 ### Supprimé

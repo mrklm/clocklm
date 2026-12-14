@@ -1846,7 +1846,9 @@ function App() {
   const [use24HourFormat, setUse24HourFormat] = useState(
     storedAlarmSettings?.use24HourFormat ?? true,
   );
-  const [vuMeterEnabled, setVuMeterEnabled] = useState(false);
+  const [vuMeterEnabled, setVuMeterEnabled] = useState(
+    storedAlarmSettings?.vuMeterEnabled === true,
+  );
   const [vuMeterDisplay, setVuMeterDisplay] = useState<VuMeterDisplay>(
     storedAlarmSettings?.vuMeterDisplay ?? 'clock',
   );
@@ -2956,6 +2958,7 @@ function App() {
         liveRadioStationId,
         showDate,
         use24HourFormat,
+        vuMeterEnabled,
         vuMeterDisplay,
         vuMeterMode,
         vuMeterStyle,
@@ -2970,6 +2973,7 @@ function App() {
     liveRadioStationId,
     showDate,
     use24HourFormat,
+    vuMeterEnabled,
     vuMeterDisplay,
     vuMeterMode,
     vuMeterStyle,
