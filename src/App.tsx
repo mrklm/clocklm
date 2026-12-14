@@ -139,7 +139,8 @@ function getAudioMimeType(fileName: string) {
 }
 
 const STREAM_FETCH_TIMEOUT_MS = 5000;
-const STREAM_PLAY_TIMEOUT_MS = 7000;
+// Machines lentes (Atom) : laut.fm peut mettre plus de 7 s a demarrer en CORS.
+const STREAM_PLAY_TIMEOUT_MS = 12000;
 const VU_METER_TARGET_FPS = 24;
 const VU_METER_WINDOW_LABEL = 'vu-meter-window';
 const VU_METER_EVENT = 'clocklm://vu-meter';
@@ -239,10 +240,11 @@ function appendOnScreenDebugLine(line: string) {
     panel = document.createElement('pre');
     panel.id = 'clocklm-debug-panel';
     panel.style.cssText = [
-      'position:fixed', 'left:0', 'right:0', 'bottom:0', 'z-index:99999',
-      'max-height:40vh', 'overflow:auto', 'margin:0', 'padding:6px 8px',
+      // En haut : le VU flottant s'affiche en bas de l'ecran.
+      'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:99999',
+      'max-height:28vh', 'overflow:auto', 'margin:0', 'padding:6px 8px',
       'font:11px/1.35 monospace', 'white-space:pre-wrap', 'word-break:break-all',
-      'background:rgba(0,0,0,0.85)', 'color:#7CFC00', 'pointer-events:none',
+      'background:rgba(0,0,0,0.7)', 'color:#7CFC00', 'pointer-events:none',
     ].join(';');
     document.body.appendChild(panel);
   }
@@ -1970,6 +1972,8 @@ function App() {
   const vuMeterMonitorAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterMonitorReconnectTokenRef = useRef(-1);
   const vuMeterDebugLogTimeRef = useRef(0);
+  const vuMeterMonitorWasLoadingRef = useRef(false);
+  const vuMeterMonitorHasPlayedRef = useRef(false);
   const vuMeterConnectedAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterFrameRef = useRef<number | null>(null);
   const vuMeterSmoothedLevelsRef = useRef<number[]>([]);
@@ -3203,12 +3207,7 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const primaryAudio = liveRadioAudioRef.current;
-    let cancelled = false;
-    let removeGestureRetry = () => {};
-    let removePrimarySync = () => {};
-
+  const getOrCreateVuMonitorAudio = () => {
     if (!vuMeterMonitorAudioRef.current && typeof Audio !== 'undefined') {
       const monitor = new Audio();
       // CORS requis pour que les analyseurs recoivent le signal.
@@ -3219,9 +3218,64 @@ function App() {
       ensureAudibleVolume(monitor);
       vuMeterMonitorAudioRef.current = monitor;
     }
-    const activeAudio = vuMeterMonitorAudioRef.current;
+    return vuMeterMonitorAudioRef.current;
+  };
+
+  // WebKit n'autorise le demarrage d'un AudioContext (et la lecture du
+  // moniteur qui y est branche) que dans un geste utilisateur : tant que le VU
+  // est active, chaque clic ou touche cree / reprend le contexte audio et
+  // deverrouille le moniteur.
+  useEffect(() => {
+    if (!vuMeterEnabled || shouldDisableWebAudioVuMeter) {
+      return;
+    }
+
+    const unlockVuAudioContext = () => {
+      const AudioContextCtor = window.AudioContext ?? (window as typeof window & {
+        webkitAudioContext?: typeof AudioContext;
+      }).webkitAudioContext;
+      if (!AudioContextCtor) {
+        return;
+      }
+      let audioContext = vuMeterAudioContextRef.current;
+      if (!audioContext) {
+        audioContext = new AudioContextCtor({ latencyHint: 'playback' });
+        vuMeterAudioContextRef.current = audioContext;
+        logDesktopMediaDebug('vu-meter:context-created-on-gesture');
+      }
+      if (audioContext.state === 'suspended') {
+        void audioContext.resume().catch(() => undefined);
+      }
+      // Un play() appele pendant un geste leve la restriction de lecture de
+      // WebKit pour cet element ; sans source, il ne produit aucun son.
+      const monitor = getOrCreateVuMonitorAudio();
+      if (monitor && monitor.paused && !monitor.getAttribute('src')) {
+        void monitor.play().catch(() => undefined);
+      }
+    };
+
+    const gestureEvents = ['pointerdown', 'click', 'touchend', 'keydown'];
+    unlockVuAudioContext();
+    for (const eventName of gestureEvents) {
+      window.addEventListener(eventName, unlockVuAudioContext, true);
+    }
+    return () => {
+      for (const eventName of gestureEvents) {
+        window.removeEventListener(eventName, unlockVuAudioContext, true);
+      }
+    };
+  }, [shouldDisableWebAudioVuMeter, vuMeterEnabled]);
+
+  useEffect(() => {
+    const primaryAudio = liveRadioAudioRef.current;
+    let cancelled = false;
+    let removeGestureRetry = () => {};
+    let removePrimarySync = () => {};
+
+    const activeAudio = getOrCreateVuMonitorAudio();
 
     const stopMonitor = () => {
+      vuMeterMonitorHasPlayedRef.current = false;
       if (activeAudio?.getAttribute('src')) {
         activeAudio.pause();
         activeAudio.removeAttribute('src');
@@ -3261,7 +3315,10 @@ function App() {
       // ne tiennent pas, ce qui coupe tout le son tant qu'il reste ouvert.
       // Le moniteur est recree avec le prochain contexte (un element ne peut
       // etre rattache qu'a un seul MediaElementSource).
-      const contextToClose = vuMeterAudioContextRef.current;
+      // On garde le contexte tant que le VU reste active (changement de piste,
+      // chargement d'une station) : il a ete debloque par un geste et un
+      // nouveau contexte cree hors geste resterait suspendu sous WebKit.
+      const contextToClose = vuMeterEnabled ? null : vuMeterAudioContextRef.current;
       if (contextToClose) {
         vuMeterAudioContextRef.current = null;
         vuMeterMonitorAudioRef.current = null;
@@ -3295,6 +3352,7 @@ function App() {
         return;
       }
       if (activeAudio.src !== targetSrc) {
+        vuMeterMonitorHasPlayedRef.current = false;
         activeAudio.src = targetSrc;
       }
       if (
@@ -3363,7 +3421,16 @@ function App() {
         });
 
         if (audioContext.state === 'suspended') {
-          await audioContext.resume().catch(() => undefined);
+          // Sous WebKitGTK, resume() peut ne jamais se resoudre : on n'attend
+          // pas plus de 2 s. Les reprises a chaque image et au prochain geste
+          // utilisateur prennent ensuite le relais.
+          await Promise.race([
+            audioContext.resume().catch(() => undefined),
+            new Promise<void>((resolve) => {
+              window.setTimeout(resolve, 2000);
+            }),
+          ]);
+          logDesktopMediaDebug('vu-meter:context-resume', { state: audioContext.state });
         }
 
         if (cancelled) {
@@ -3454,6 +3521,9 @@ function App() {
           });
         };
         const handleMonitorPlaying = () => {
+          // Le moniteur joue enfin : le silence du chargement ne compte pas.
+          vuMeterMonitorHasPlayedRef.current = true;
+          vuMeterSilentSinceRef.current = 0;
           logDesktopMediaDebug('vu-meter:monitor-playing', {
             contextState: audioContext.state,
             snapshot: buildAudioDebugSnapshot(activeAudio),
@@ -3554,9 +3624,15 @@ function App() {
             // on lui laisse le temps de demarrer avant de le relancer, sinon
             // chaque relance interrompt le chargement et il ne joue jamais.
             const monitorStillLoading =
-              activeAudio.paused
+              !vuMeterMonitorHasPlayedRef.current
+              || activeAudio.paused
               || activeAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
             const silenceBeforeReconnectMs = monitorStillLoading ? 15000 : 3000;
+            if (vuMeterMonitorWasLoadingRef.current && !monitorStillLoading) {
+              // Le moniteur vient de demarrer : le silence du chargement ne compte pas.
+              vuMeterSilentSinceRef.current = 0;
+            }
+            vuMeterMonitorWasLoadingRef.current = monitorStillLoading;
             if (vuMeterSilentSinceRef.current === 0) {
               vuMeterSilentSinceRef.current = frameTime;
             } else if (

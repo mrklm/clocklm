@@ -5,6 +5,17 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.101] - 2026-12-14
+
+### Corrigé
+
+ - VU-metre : contexte audio cree et repris dans un geste utilisateur, lecteur cache deverrouille au geste (WebKit refusait sa lecture hors geste)
+ - VU-metre : le contexte audio n est plus ferme a chaque changement de piste, seulement quand le VU est desactive
+ - VU-metre : resume() du contexte audio limite a 2 s (pouvait ne jamais repondre sous WebKitGTK)
+ - VU-metre : le silence pendant le chargement du lecteur cache ne declenche plus de relance
+ - Delai de demarrage radio porte a 12 s (machines lentes)
+ - Panneau de logs ?debug=vu deplace en haut de l ecran (il masquait le VU flottant)
+
 ## [1.0.100] - 2026-12-14
 
 ### Corrigé
