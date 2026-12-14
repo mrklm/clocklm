@@ -228,9 +228,79 @@ function isWebMediaDebugEnabled() {
 
 const webMediaDebugEnabled = isWebMediaDebugEnabled();
 
+// Panneau de logs a l'ecran, pour les navigateurs sans console (WebKitGTK embarque).
+function appendOnScreenDebugLine(line: string) {
+  if (!webMediaDebugEnabled || typeof document === 'undefined' || !document.body) {
+    return;
+  }
+
+  let panel = document.getElementById('clocklm-debug-panel');
+  if (!panel) {
+    panel = document.createElement('pre');
+    panel.id = 'clocklm-debug-panel';
+    panel.style.cssText = [
+      'position:fixed', 'left:0', 'right:0', 'bottom:0', 'z-index:99999',
+      'max-height:40vh', 'overflow:auto', 'margin:0', 'padding:6px 8px',
+      'font:11px/1.35 monospace', 'white-space:pre-wrap', 'word-break:break-all',
+      'background:rgba(0,0,0,0.85)', 'color:#7CFC00', 'pointer-events:none',
+    ].join(';');
+    document.body.appendChild(panel);
+  }
+
+  const lines = (panel.textContent ? panel.textContent.split('\n') : []).concat(line);
+  panel.textContent = lines.slice(-30).join('\n');
+  panel.scrollTop = panel.scrollHeight;
+}
+
+// L'appli n'a pas de reglage de volume : un lecteur ne doit jamais rester
+// muet. Sous WebKitGTK, le volume du lecteur suit celui que PipeWire /
+// WirePlumber a memorise pour le role "Music", qui peut etre reste a 0.
+const audibleVolumeGuardedElements = new WeakSet<HTMLMediaElement>();
+
+function ensureAudibleVolume(audio: HTMLMediaElement) {
+  const restore = (reason: string) => {
+    if (audio.volume > 0 && !audio.muted) {
+      return;
+    }
+    const now = Date.now();
+    const history = (audio as HTMLMediaElement & { __volumeFixes?: number[] }).__volumeFixes ?? [];
+    const recent = history.filter((time) => now - time < 10000);
+    if (recent.length >= 5) {
+      // Evite une boucle si le systeme impose le volume en continu.
+      return;
+    }
+    (audio as HTMLMediaElement & { __volumeFixes?: number[] }).__volumeFixes = [...recent, now];
+    logDesktopMediaDebug('audio:volume-restored', {
+      reason,
+      previousVolume: audio.volume,
+      previousMuted: audio.muted,
+    });
+    audio.muted = false;
+    audio.volume = 1;
+  };
+
+  restore('start');
+  if (!audibleVolumeGuardedElements.has(audio)) {
+    audibleVolumeGuardedElements.add(audio);
+    audio.addEventListener('volumechange', () => restore('volumechange'));
+    audio.addEventListener('playing', () => restore('playing'));
+  }
+}
+
 function logDesktopMediaDebug(scope: string, details?: Record<string, unknown>) {
   if (!isTauriRuntime() && !webMediaDebugEnabled) {
     return;
+  }
+
+  if (webMediaDebugEnabled) {
+    let text = '';
+    try {
+      text = details ? ` ${JSON.stringify(details)}` : '';
+    } catch {
+      text = '';
+    }
+    const time = new Date().toLocaleTimeString('fr-FR');
+    appendOnScreenDebugLine(`${time} ${scope}${text}`.slice(0, 400));
   }
 
   if (details) {
@@ -1185,6 +1255,7 @@ async function playAudioFromCandidates(
         audio.removeAttribute('crossorigin');
       }
       audio.src = candidateUrl;
+      ensureAudibleVolume(audio);
 
       let timeoutId: number | null = null;
 
@@ -2656,6 +2727,7 @@ function App() {
       };
       liveRadioAudioRef.current = audio;
       setLiveDirectoryTrackLabel(selectedTrack.name || liveDirectoryName);
+      ensureAudibleVolume(audio);
       try {
         await audio.play();
       } catch (playError) {
@@ -3142,6 +3214,9 @@ function App() {
       // CORS requis pour que les analyseurs recoivent le signal.
       monitor.crossOrigin = 'anonymous';
       monitor.preload = 'auto';
+      // Le moniteur doit aussi etre a plein volume pour que le VU recoive
+      // le signal (il reste inaudible : sa sortie ne va qu'aux analyseurs).
+      ensureAudibleVolume(monitor);
       vuMeterMonitorAudioRef.current = monitor;
     }
     const activeAudio = vuMeterMonitorAudioRef.current;

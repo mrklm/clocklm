@@ -5,6 +5,16 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.98] - 2026-12-14
+
+### Corrigé
+
+ - WebKitGTK : un lecteur audio ne reste plus a volume 0 (volume du role Music memorise a 0 par PipeWire/WirePlumber)
+
+### Ajouté
+
+ - Panneau de logs a l ecran avec ?debug=vu, pour les navigateurs sans console
+
 ## [1.0.97] - 2026-12-14
 
 ### Corrigé
