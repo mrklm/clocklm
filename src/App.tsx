@@ -206,8 +206,30 @@ function buildAudioDebugSnapshot(audio: HTMLAudioElement | null | undefined) {
   };
 }
 
+// Logs de diagnostic : toujours actifs en desktop, actifs sur le web avec
+// ?debug=vu dans l'URL (memorise dans localStorage, ?debug=off pour couper).
+function isWebMediaDebugEnabled() {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+
+  try {
+    const debugParam = new URLSearchParams(window.location.search).get('debug');
+    if (debugParam === 'vu') {
+      window.localStorage.setItem('clocklm-debug-vu', '1');
+    } else if (debugParam === 'off') {
+      window.localStorage.removeItem('clocklm-debug-vu');
+    }
+    return window.localStorage.getItem('clocklm-debug-vu') === '1';
+  } catch {
+    return false;
+  }
+}
+
+const webMediaDebugEnabled = isWebMediaDebugEnabled();
+
 function logDesktopMediaDebug(scope: string, details?: Record<string, unknown>) {
-  if (!isTauriRuntime()) {
+  if (!isTauriRuntime() && !webMediaDebugEnabled) {
     return;
   }
 
@@ -1846,6 +1868,7 @@ function App() {
   // sur la Web Audio API, le son ne peut donc pas etre coupe par le VU.
   const vuMeterMonitorAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterMonitorReconnectTokenRef = useRef(-1);
+  const vuMeterDebugLogTimeRef = useRef(0);
   const vuMeterConnectedAudioRef = useRef<HTMLAudioElement | null>(null);
   const vuMeterFrameRef = useRef<number | null>(null);
   const vuMeterSmoothedLevelsRef = useRef<number[]>([]);
@@ -3170,7 +3193,13 @@ function App() {
       if (primaryAudio.paused) {
         activeAudio.pause();
       } else if (activeAudio.paused) {
-        void activeAudio.play().catch(() => undefined);
+        void activeAudio.play().catch((error: unknown) => {
+          logDesktopMediaDebug('vu-meter:monitor-play-failed', {
+            error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+            contextState: vuMeterAudioContextRef.current?.state,
+            snapshot: buildAudioDebugSnapshot(activeAudio),
+          });
+        });
       }
     };
 
@@ -3297,6 +3326,25 @@ function App() {
             primaryAudio.removeEventListener(eventName, syncMonitor);
           }
         };
+        const handleMonitorError = () => {
+          logDesktopMediaDebug('vu-meter:monitor-error', {
+            snapshot: buildAudioDebugSnapshot(activeAudio),
+          });
+        };
+        const handleMonitorPlaying = () => {
+          logDesktopMediaDebug('vu-meter:monitor-playing', {
+            contextState: audioContext.state,
+            snapshot: buildAudioDebugSnapshot(activeAudio),
+          });
+        };
+        activeAudio.addEventListener('error', handleMonitorError);
+        activeAudio.addEventListener('playing', handleMonitorPlaying);
+        const removeSyncListeners = removePrimarySync;
+        removePrimarySync = () => {
+          removeSyncListeners();
+          activeAudio.removeEventListener('error', handleMonitorError);
+          activeAudio.removeEventListener('playing', handleMonitorPlaying);
+        };
         syncMonitor();
 
         const monoAnalyser = vuMeterMonoAnalyserRef.current;
@@ -3360,6 +3408,18 @@ function App() {
               ? computeFrequencyEnergyLevel(rightFrequencyData)
               : Math.max(monoSourceRmsLevel, monoSourceEnergyLevel);
           const monoLevel = clamp01(Math.sqrt(((leftLevel ** 2) + (rightLevel ** 2)) / 2));
+          if (frameTime - vuMeterDebugLogTimeRef.current > 2000) {
+            vuMeterDebugLogTimeRef.current = frameTime;
+            logDesktopMediaDebug('vu-meter:levels', {
+              left: Number(leftLevel.toFixed(3)),
+              right: Number(rightLevel.toFixed(3)),
+              mono: Number(monoLevel.toFixed(3)),
+              contextState: vuMeterAudioContextRef.current?.state,
+              monitorPaused: activeAudio.paused,
+              monitorTime: Number(activeAudio.currentTime.toFixed(2)),
+              primaryTime: Number(primaryAudio.currentTime.toFixed(2)),
+            });
+          }
 
           if (
             monoLevel < 0.006

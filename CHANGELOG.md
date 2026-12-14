@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.96] - 2026-12-14
+
+### Ajouté
+
+ - Logs de diagnostic du VU-metre sur la page web avec ?debug=vu (?debug=off pour les couper)
+
 ## [1.0.95] - 2026-12-14
 
 ### Corrigé
