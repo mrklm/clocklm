@@ -5,6 +5,12 @@ Toutes les evolutions notables de ce projet seront documentees dans ce fichier.
 Le format s'inspire de Keep a Changelog, adapte au contexte actuel du depot.
 
 
+## [1.0.95] - 2026-12-14
+
+### Corrigé
+
+ - VU-metre alimente par un lecteur cache "en Y" (non muet, jamais relie aux haut-parleurs) : le lecteur principal n est plus touche, le son ne peut plus etre coupe (web, macOS, Windows)
+
 ## [1.0.94] - 2026-12-14
 
 ### Corrigé
